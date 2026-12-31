@@ -32,10 +32,13 @@ from osipy.common.backend.array_module import (
     to_numpy,
 )
 from osipy.common.exceptions import DataValidationError
+from osipy.common.fitting import FITTERS, BaseFitter
 
 if TYPE_CHECKING:
     import numpy as np
     from numpy.typing import NDArray
+
+    from osipy.common.config import MethodConfig
 
 
 def signal_to_delta_r2(
@@ -189,6 +192,7 @@ def gamma_variate_fit(
     concentration: "NDArray[np.floating[Any]]",
     time: "NDArray[np.floating[Any]]",
     baseline_end: int | None = None,
+    fitter: "str | MethodConfig | BaseFitter" = "lm",
 ) -> tuple["NDArray[np.floating[Any]]", dict[str, float]]:
     """Fit gamma-variate function for recirculation removal.
 
@@ -199,7 +203,9 @@ def gamma_variate_fit(
 
     This allows separation of the first-pass bolus from recirculation.
 
-    Uses the shared ``LevenbergMarquardtFitter`` via ``BoundGammaVariateModel``.
+    Builds the fitter from the ``FITTERS`` registry by default
+    (``LevenbergMarquardtFitter`` for ``"lm"``) and fits
+    ``BoundGammaVariateModel``.
 
     Parameters
     ----------
@@ -209,11 +215,23 @@ def gamma_variate_fit(
         Time points in seconds.
     baseline_end : int | None
         Index of baseline end. If None, auto-detected.
+    fitter : str | MethodConfig | BaseFitter, default: "lm"
+        Fitter: a name in the ``FITTERS`` registry (``"lm"``,
+        ``"bayesian"``), the config of a fitter with its options (for example
+        ``LMFitterConfig(max_iterations=200)``), or a fitter instance.
 
     Returns
     -------
     tuple[NDArray[np.floating], dict[str, float]]
         First-pass concentration curve and fitted parameters dict.
+
+    Raises
+    ------
+    DataValidationError
+        If ``fitter`` does not select a registered fitter.
+    TypeError
+        If ``fitter`` is not a name, a ``MethodConfig``, or a
+        ``BaseFitter`` instance.
 
     References
     ----------
@@ -228,8 +246,11 @@ def gamma_variate_fit(
     >>> concentration = np.random.rand(60) * 5
     >>> first_pass, params = gamma_variate_fit(concentration, time)
     """
-    from osipy.common.fitting.least_squares import LevenbergMarquardtFitter
     from osipy.dsc.concentration.gamma_model import BoundGammaVariateModel
+
+    fitter_instance = (
+        fitter if isinstance(fitter, BaseFitter) else FITTERS.create(fitter)
+    )
 
     xp = get_array_module(concentration, time)
 
@@ -248,11 +269,12 @@ def gamma_variate_fit(
     try:
         # Create bound model and fit as single-voxel batch
         bound_model = BoundGammaVariateModel(time, peak_time=peak_time)
-        fitter = LevenbergMarquardtFitter()
 
         # Shape for batch: (n_time, 1)
         observed = concentration[:, xp.newaxis]
-        fitted_params, _r2, _converged = fitter.fit_batch(bound_model, observed)
+        fitted_params, _r2, _converged = fitter_instance.fit_batch(
+            bound_model, observed
+        )
 
         param_names = bound_model.parameters
         k_fit = float(to_numpy(fitted_params[param_names.index("k"), 0]))

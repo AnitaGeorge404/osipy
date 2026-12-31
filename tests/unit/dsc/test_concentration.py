@@ -1,11 +1,15 @@
 """Unit tests for DSC signal-to-concentration conversion."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
 from osipy.common.exceptions import DataValidationError
+from osipy.common.fitting import LevenbergMarquardtFitter, LMFitterConfig
 from osipy.dsc.concentration import (
     delta_r2_to_concentration,
+    gamma_variate_fit,
     signal_to_delta_r2,
 )
 
@@ -101,3 +105,44 @@ class TestDeltaR2ToConcentration:
 
         assert concentration.shape == shape
         assert np.all(concentration >= 0)
+
+
+class TestGammaVariateFit:
+    """Tests for gamma-variate fitting and fitter configuration."""
+
+    @staticmethod
+    def _synthetic_curve() -> tuple[np.ndarray, np.ndarray]:
+        time = np.linspace(0.0, 60.0, 61)
+        t0, alpha, beta, k = 10.0, 3.0, 4.0, 0.25
+        dt = np.maximum(time - t0, 0.0)
+        conc = np.where(time > t0, k * (dt**alpha) * np.exp(-dt / beta), 0.0)
+        return conc, time
+
+    def test_accepts_fitter_config_and_instance(self) -> None:
+        """Configurable LM settings and fitter instances run cleanly."""
+        conc, time = self._synthetic_curve()
+
+        curve_default, params_default = gamma_variate_fit(conc, time)
+        cfg = LMFitterConfig(max_iterations=25, tolerance=1e-4, r2_threshold=0.8)
+        curve_cfg, params_cfg = gamma_variate_fit(conc, time, fitter=cfg)
+        curve_inst, params_inst = gamma_variate_fit(
+            conc, time, fitter=LevenbergMarquardtFitter(max_iterations=25)
+        )
+
+        assert curve_default.shape == conc.shape
+        assert np.allclose(curve_cfg, conc, atol=0.5)
+        assert np.allclose(curve_inst, conc, atol=0.5)
+        assert params_default["peak_time"] == pytest.approx(22.0, abs=1.5)
+        assert params_inst["peak_time"] == pytest.approx(params_cfg["peak_time"])
+        assert params_cfg["mtt"] == pytest.approx(12.0, abs=2.0)
+
+    def test_invalid_fitter_raises(self) -> None:
+        """Unknown fitter name or invalid fitter type raises instead of fallback."""
+        conc, time = self._synthetic_curve()
+
+        with pytest.raises(DataValidationError):
+            gamma_variate_fit(conc, time, fitter="nonexistent")
+
+        invalid_fitter: Any = 123
+        with pytest.raises(TypeError):
+            gamma_variate_fit(conc, time, fitter=invalid_fitter)
